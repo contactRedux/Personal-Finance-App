@@ -1,0 +1,566 @@
+// ─── Prisma Schema ────────────────────────────────────────────────────────────
+// Personal Finance App – Full data model
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ── Users & Auth ──────────────────────────────────────────────────────────────
+model User {
+  id                String    @id @default(uuid())
+  email             String    @unique
+  passwordHash      String
+  firstName         String
+  lastName          String
+  avatarUrl         String?
+  phoneNumber       String?
+  currency          String    @default("USD")
+  locale            String    @default("en-US")
+  timezone          String    @default("UTC")
+  isEmailVerified   Boolean   @default(false)
+  isMfaEnabled      Boolean   @default(false)
+  mfaSecret         String?
+  role              Role      @default(USER)
+  status            UserStatus @default(ACTIVE)
+  lastLoginAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  // relations
+  refreshTokens     RefreshToken[]
+  accounts          Account[]
+  transactions      Transaction[]
+  budgets           Budget[]
+  goals             SavingsGoal[]
+  categories        Category[]
+  recurringTxns     RecurringTransaction[]
+  notifications     Notification[]
+  plaidItems        PlaidItem[]
+  reports           Report[]
+  auditLogs         AuditLog[]
+  tags              Tag[]
+  attachments       Attachment[]
+  netWorthSnapshots NetWorthSnapshot[]
+  alerts            Alert[]
+  exportJobs        ExportJob[]
+  splits            TransactionSplit[]
+  rules             TransactionRule[]
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  deviceInfo String?
+  ipAddress  String?
+
+  @@index([userId])
+}
+
+// ── Bank Accounts ──────────────────────────────────────────────────────────────
+model Account {
+  id              String      @id @default(uuid())
+  userId          String
+  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plaidAccountId  String?     @unique
+  plaidItem       PlaidItem?  @relation(fields: [plaidItemId], references: [id])
+  plaidItemId     String?
+  name            String
+  officialName    String?
+  type            AccountType
+  subtype         String?
+  mask            String?
+  institutionName String?
+  institutionLogo String?
+  balance         Float       @default(0)
+  availableBalance Float?
+  currency        String      @default("USD")
+  isManual        Boolean     @default(false)
+  isHidden        Boolean     @default(false)
+  color           String?
+  icon            String?
+  interestRate    Float?
+  creditLimit     Float?
+  dueDate         DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  transactions    Transaction[]
+  recurringTxns   RecurringTransaction[]
+  balanceHistory  BalanceHistory[]
+  splits          TransactionSplit[]
+
+  @@index([userId])
+}
+
+enum AccountType {
+  CHECKING
+  SAVINGS
+  CREDIT_CARD
+  INVESTMENT
+  LOAN
+  MORTGAGE
+  CASH
+  OTHER
+}
+
+model BalanceHistory {
+  id        String   @id @default(uuid())
+  accountId String
+  account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  balance   Float
+  date      DateTime @default(now())
+
+  @@index([accountId])
+}
+
+// ── Plaid Integration ─────────────────────────────────────────────────────────
+model PlaidItem {
+  id              String    @id @default(uuid())
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken     String
+  itemId          String    @unique
+  institutionId   String?
+  institutionName String?
+  consentExpiresAt DateTime?
+  status          PlaidItemStatus @default(GOOD)
+  lastSyncedAt    DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  accounts        Account[]
+  syncCursors     PlaidSyncCursor[]
+
+  @@index([userId])
+}
+
+enum PlaidItemStatus {
+  GOOD
+  LOGIN_REQUIRED
+  ERROR
+}
+
+model PlaidSyncCursor {
+  id          String    @id @default(uuid())
+  plaidItemId String
+  plaidItem   PlaidItem @relation(fields: [plaidItemId], references: [id], onDelete: Cascade)
+  cursor      String?
+  updatedAt   DateTime  @updatedAt
+}
+
+// ── Categories ────────────────────────────────────────────────────────────────
+model Category {
+  id          String     @id @default(uuid())
+  userId      String?
+  user        User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  icon        String?
+  color       String?
+  type        CategoryType
+  parentId    String?
+  parent      Category?  @relation("CategoryChildren", fields: [parentId], references: [id])
+  children    Category[] @relation("CategoryChildren")
+  isSystem    Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+
+  transactions  Transaction[]
+  budgetItems   BudgetItem[]
+  recurringTxns RecurringTransaction[]
+  rules         TransactionRule[]
+
+  @@index([userId])
+}
+
+enum CategoryType {
+  INCOME
+  EXPENSE
+  TRANSFER
+}
+
+// ── Transactions ──────────────────────────────────────────────────────────────
+model Transaction {
+  id              String          @id @default(uuid())
+  userId          String
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId       String
+  account         Account         @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  categoryId      String?
+  category        Category?       @relation(fields: [categoryId], references: [id])
+  plaidTransactionId String?      @unique
+  amount          Float
+  currency        String          @default("USD")
+  date            DateTime
+  name            String
+  merchantName    String?
+  merchantLogoUrl String?
+  note            String?
+  type            TransactionType
+  status          TransactionStatus @default(CLEARED)
+  isRecurring     Boolean         @default(false)
+  recurringId     String?
+  recurring       RecurringTransaction? @relation(fields: [recurringId], references: [id])
+  isPending       Boolean         @default(false)
+  isHidden        Boolean         @default(false)
+  isFlagged       Boolean         @default(false)
+  latitude        Float?
+  longitude       Float?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  tags            TransactionTag[]
+  attachments     Attachment[]
+  splits          TransactionSplit[]
+
+  @@index([userId])
+  @@index([accountId])
+  @@index([date])
+  @@index([categoryId])
+}
+
+enum TransactionType {
+  DEBIT
+  CREDIT
+  TRANSFER
+}
+
+enum TransactionStatus {
+  PENDING
+  CLEARED
+  RECONCILED
+  VOID
+}
+
+// ── Transaction Tags ──────────────────────────────────────────────────────────
+model Tag {
+  id           String           @id @default(uuid())
+  userId       String
+  user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name         String
+  color        String?
+  transactions TransactionTag[]
+
+  @@unique([userId, name])
+}
+
+model TransactionTag {
+  transactionId String
+  tagId         String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  tag           Tag         @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([transactionId, tagId])
+}
+
+// ── Transaction Splits ────────────────────────────────────────────────────────
+model TransactionSplit {
+  id            String      @id @default(uuid())
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User        @relation(fields: [userId], references: [id])
+  accountId     String
+  account       Account     @relation(fields: [accountId], references: [id])
+  amount        Float
+  note          String?
+
+  @@index([transactionId])
+}
+
+// ── Recurring Transactions ────────────────────────────────────────────────────
+model RecurringTransaction {
+  id           String          @id @default(uuid())
+  userId       String
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId    String
+  account      Account         @relation(fields: [accountId], references: [id])
+  categoryId   String?
+  category     Category?       @relation(fields: [categoryId], references: [id])
+  name         String
+  amount       Float
+  currency     String          @default("USD")
+  type         TransactionType
+  frequency    RecurringFrequency
+  startDate    DateTime
+  endDate      DateTime?
+  nextDueDate  DateTime
+  lastRunDate  DateTime?
+  isActive     Boolean         @default(true)
+  note         String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  transactions Transaction[]
+
+  @@index([userId])
+}
+
+enum RecurringFrequency {
+  DAILY
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+// ── Transaction Rules (Auto-categorisation) ───────────────────────────────────
+model TransactionRule {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  conditions  Json
+  actions     Json
+  priority    Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  category    Category? @relation(fields: [categoryId], references: [id])
+  categoryId  String?
+
+  @@index([userId])
+}
+
+// ── Budgets ───────────────────────────────────────────────────────────────────
+model Budget {
+  id        String       @id @default(uuid())
+  userId    String
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  period    BudgetPeriod
+  startDate DateTime
+  endDate   DateTime?
+  isActive  Boolean      @default(true)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  items     BudgetItem[]
+
+  @@index([userId])
+}
+
+enum BudgetPeriod {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+  CUSTOM
+}
+
+model BudgetItem {
+  id         String   @id @default(uuid())
+  budgetId   String
+  budget     Budget   @relation(fields: [budgetId], references: [id], onDelete: Cascade)
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id])
+  allocated  Float
+  spent      Float    @default(0)
+  rollover   Boolean  @default(false)
+
+  @@index([budgetId])
+}
+
+// ── Savings Goals ─────────────────────────────────────────────────────────────
+model SavingsGoal {
+  id            String     @id @default(uuid())
+  userId        String
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  targetAmount  Float
+  currentAmount Float      @default(0)
+  targetDate    DateTime?
+  icon          String?
+  color         String?
+  status        GoalStatus @default(IN_PROGRESS)
+  note          String?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  contributions GoalContribution[]
+
+  @@index([userId])
+}
+
+enum GoalStatus {
+  IN_PROGRESS
+  COMPLETED
+  PAUSED
+  CANCELLED
+}
+
+model GoalContribution {
+  id        String      @id @default(uuid())
+  goalId    String
+  goal      SavingsGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  amount    Float
+  date      DateTime    @default(now())
+  note      String?
+
+  @@index([goalId])
+}
+
+// ── Net Worth Snapshots ───────────────────────────────────────────────────────
+model NetWorthSnapshot {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assets     Float
+  liabilities Float
+  netWorth   Float
+  date       DateTime @default(now())
+
+  @@index([userId])
+}
+
+// ── Attachments ───────────────────────────────────────────────────────────────
+model Attachment {
+  id            String      @id @default(uuid())
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactionId String?
+  transaction   Transaction? @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  filename      String
+  mimeType      String
+  size          Int
+  url           String
+  createdAt     DateTime    @default(now())
+
+  @@index([transactionId])
+}
+
+// ── Notifications ─────────────────────────────────────────────────────────────
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  title     String
+  body      String
+  data      Json?
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  @@index([userId])
+}
+
+enum NotificationType {
+  BUDGET_ALERT
+  GOAL_MILESTONE
+  BILL_DUE
+  LARGE_TRANSACTION
+  ACCOUNT_SYNC
+  SECURITY
+  SYSTEM
+}
+
+// ── Alerts ────────────────────────────────────────────────────────────────────
+model Alert {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type        AlertType
+  threshold   Float?
+  isActive    Boolean   @default(true)
+  lastTriggeredAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([userId])
+}
+
+enum AlertType {
+  SPENDING_LIMIT
+  LOW_BALANCE
+  LARGE_TRANSACTION
+  UNUSUAL_ACTIVITY
+  BILL_REMINDER
+  GOAL_PROGRESS
+}
+
+// ── Reports ───────────────────────────────────────────────────────────────────
+model Report {
+  id        String     @id @default(uuid())
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      ReportType
+  params    Json
+  result    Json?
+  status    JobStatus  @default(PENDING)
+  createdAt DateTime   @default(now())
+
+  @@index([userId])
+}
+
+enum ReportType {
+  SPENDING_BY_CATEGORY
+  INCOME_VS_EXPENSE
+  NET_WORTH_TREND
+  BUDGET_PERFORMANCE
+  CASH_FLOW
+  TAX_SUMMARY
+}
+
+// ── Export Jobs ───────────────────────────────────────────────────────────────
+model ExportJob {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  format    ExportFormat
+  filters   Json?
+  fileUrl   String?
+  status    JobStatus @default(PENDING)
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+enum ExportFormat {
+  CSV
+  PDF
+  JSON
+  OFX
+}
+
+enum JobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+// ── Audit Log ─────────────────────────────────────────────────────────────────
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  action     String
+  resource   String
+  resourceId String?
+  metadata   Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+}
